@@ -25,7 +25,7 @@
   "workspaceFolder": "/code",
   "workspaceMount": "source=${localWorkspaceFolder},target=/code,type=bind,consistency=cached",
   "mounts": [
-    "source=D:\\VSCODE-container-drive\\projetofotos,target=/mnt/projetofotos,type=bind,consistency=cached"
+    "source=D:/VSCODE-container-drive/projetofotos,target=/mnt/projetofotos,type=bind,consistency=cached"
   ],
   "postCreateCommand": "python -m ipykernel install --name devcontainer --display-name \"Python (devcontainer)\"",
   "remoteUser": "vscode"
