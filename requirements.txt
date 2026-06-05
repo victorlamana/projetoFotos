@@ -2,3 +2,5 @@ black
 pylint
 pytest
 pandas
+numpy
+opencv-python
