@@ -2,4 +2,3 @@ black
 pylint
 pytest
 pandas
-os
