@@ -1,72 +1,77 @@
-# Project Workspace
+# Workspace do Projeto
 
-## Overview
+## Visão geral
 
-This repository includes a Visual Studio Code devcontainer setup for Python development.
-The container is configured in `.devcontainer/devcontainer.json` and built from `.devcontainer/Dockerfile`.
+Este repositório contém uma configuração de Dev Container para
+Visual Studio Code com desenvolvimento em Python.
+O container é configurado em `.devcontainer/devcontainer.json` e construído a
+partir de `.devcontainer/Dockerfile`.
 
-## Devcontainer Configuration
+## Configuração do Dev Container
 
-- Base image: `mcr.microsoft.com/devcontainers/python:3.12`
-- Installed tools inside the container image:
+- Imagem base: `mcr.microsoft.com/devcontainers/python:3.12`
+- Ferramentas instaladas na imagem:
   - `black`
   - `pylint`
   - `pytest`
   - `ipykernel`
   - `debugpy`
-- VS Code extensions enabled in the container:
+- Extensões do VS Code ativadas no container:
   - `ms-python.python`
   - `ms-python.vscode-pylance`
   - `ms-python.black-formatter`
   - `ms-python.isort`
-  - `ms-python.flake8`
-- Workspace folder inside container: `/code`
-- Remote user: `vscode`
+- Pasta de trabalho dentro do container: `/code`
+- Usuário do container: `vscode`
 
-## Python Dependencies
+## Dependências Python
 
-The repository uses `requirements.txt` to declare Python dependencies:
+As dependências Python do projeto estão em `requirements.txt`:
 
 - `black`
 - `pylint`
 - `pytest`
 - `pandas`
+- `numpy`
+- `opencv-python`
 
-Dependencies are installed during the Docker image build from `.devcontainer/Dockerfile`.
+O build do container também instala a biblioteca de sistema `libgl1` para
+que o OpenCV consiga carregar `cv2` corretamente.
 
-## Post-create setup
+## Pós-criação do container
 
-After the container is created, the devcontainer runs:
+Após criar o container, é executado:
 
 ```bash
 python -m ipykernel install --name devcontainer --display-name "Python (devcontainer)"
 ```
 
-This registers the Jupyter kernel in the container.
+Isso registra o kernel Jupyter no container.
 
-## Project Layout
+## Estrutura do projeto
 
-- `requirements.txt` — Python dependency list
-- `code/hello.py` — example Python script
-- `code/test.ipynb` — example notebook
+- `requirements.txt` — lista de dependências Python
+- `code/hello.py` — script Python de exemplo
+- `code/test.ipynb` — notebook de exemplo
 - `code/classificar_fotos.py` — script principal para classificar fotos
-- `code/classificar_fotos_helpers.py` — funções de apoio, configuração de detectores e utilitários
+- `code/classificar_fotos_helpers.py` — funções auxiliares e configuração dos detectores
+- `code/test_imports_classificar_fotos.py` — teste de importação dos módulos usados
 
-O script principal importa o módulo de apoio para manter o código organizado.
+O diretório `code` está disponível dentro do container em `/code/code`.
 
-The `code` directory is part of the repository root and is available inside the container at `/code/code`.
+## Fluxo recomendado
 
-## Recommended Workflow
+1. Abra o repositório no VS Code.
+2. Use a paleta de comandos e selecione **Remote-Containers: Reopen in Container**
+   (ou **Dev Containers: Reopen in Container**).
+3. Aguarde o build e a inicialização do container.
+4. Verifique se o interpretador Python está definido para `/usr/local/bin/python`
+   e se o kernel `Python (devcontainer)` está disponível.
+5. Use o terminal integrado do VS Code para rodar comandos a partir de `/code`.
 
-1. Open the repository in VS Code.
-2. Use the command palette and select **Remote-Containers: Reopen in Container** (or **Dev Containers: Reopen in Container**).
-3. Wait for the container to build and start.
-4. Confirm the Python interpreter is set to `/usr/local/bin/python` and the kernel `Python (devcontainer)` is available.
-5. Use the terminal inside VS Code to run tests or commands from `/code`.
+## Montagem opcional de host
 
-## Optional Host-Specific Mount
-
-The devcontainer also configures an additional Windows-specific mount:
+O devcontainer também configura uma montagem opcional para Windows, onde voce apontar para o seu folder local onde estao as fotos a serem processadas:
 
 ```json
 "mounts": [
@@ -74,74 +79,75 @@ The devcontainer also configures an additional Windows-specific mount:
 ]
 ```
 
-This mount requires Docker access to the `D:` drive and is optional.
+Essa montagem exige acesso do Docker ao drive que você apontar, nesse caso o `D:`.
 
-## Useful Commands
+## Comandos úteis
 
 ```bash
-# Install dependencies manually in the container
+# Instalar dependências manualmente no container
 python -m pip install -r requirements.txt
 
-# Run tests
+# Rodar teste de importação
+python3 /code/code/test_imports_classificar_fotos.py
+
+# Rodar testes
 pytest
 
-# Check formatting
+# Verificar formatação
 black --check .
 
-# Run linting
+# Rodar lint do Python
 pylint **/*.py
 ```
 
 ## O que faz `classificar_fotos.py`
 
-Este script percorre uma pasta de fotos e separa cada imagem em duas pastas diferentes:
-- `people`: quando a imagem tem uma pessoa
-- `no_people`: quando a imagem não tem pessoa
+O script `code/classificar_fotos.py` classifica imagens em uma pasta com base em
+presença ou ausência de pessoas.
 
-### Passo a passo para quem é leigo
+Ele utiliza o módulo `code/classificar_fotos_helpers.py` para:
+- carregar vários detectores Haar Cascade do OpenCV
+- analisar cada imagem
+- decidir se há pessoa ou não
+- criar pastas de saída
+- mover ou copiar os arquivos
 
-1. **Abrir o terminal no VS Code**
-   - Use o terminal integrado do container.
-   - Certifique-se de estar na pasta `/code`.
+### Como o classificador funciona
 
-2. **Executar o script**
-   - O comando é:
-     ```bash
-     python3 /code/code/classificar_fotos.py --pasta /mnt/projetofotos
-     ```
-   - `--pasta /mnt/projetofotos` diz onde estão as fotos que você quer classificar.
+1. O script recebe a pasta de origem com as fotos.
+2. Ele carrega detectores pré-treinados do OpenCV para:
+   - rosto frontal
+   - rosto de perfil
+   - corpo inteiro
+   - corpo superior
+3. Cada imagem é convertida para escala de cinza.
+4. O histograma da imagem é equalizado para melhorar a detecção em fotos
+   escuras ou claras.
+5. O script aplica cada detector em sequência.
+6. Se qualquer detector encontrar um objeto válido, a imagem é marcada como
+   "com pessoa".
+7. Caso nenhum detector detecte pessoa, a imagem é marcada como "sem pessoa".
 
-3. **O que o script faz internamente**
-   - Ele começa lendo todas as imagens dentro da pasta indicada.
-   - Cria duas pastas de saída dentro da mesma pasta:
-     - `/mnt/projetofotos/people`
-     - `/mnt/projetofotos/no_people`
-   - Para cada imagem, ele tenta identificar se há uma pessoa nela.
-   - Se detectar uma pessoa, a imagem vai para `people`.
-   - Caso contrário, a imagem vai para `no_people`.
+### Para onde as fotos vão
 
-4. **Como ele detecta pessoas**
-   - Primeiro, tenta usar um modelo de inteligência artificial chamado `MobileNet-SSD`.
-   - Esse modelo é baixado automaticamente, se ainda não estiver no sistema.
-   - Se esse modelo não funcionar, o script usa um método alternativo chamado `HOG`.
-   - O importante é: ele tenta primeiro a melhor opção e depois usa uma segunda forma quando necessário.
+O script cria subpastas de saída dentro da pasta de origem:
+- `output/com_pessoas` — imagens com pessoas
+- `output/sem_pessoas` — imagens sem pessoas
+- `output/erros` — arquivos que não puderam ser lidos como imagem
 
-5. **O que acontece se a imagem não puder ser lida**
-   - O script pula a imagem e mostra uma mensagem.
-   - Assim ele não para no meio do trabalho.
+### Por que isso é útil
 
-6. **O resultado final**
-   - No final, ele mostra quantas fotos foram processadas.
-   - Também mostra quantas imagens foram movidas para `people` e quantas foram movidas para `no_people`.
+- Organiza fotos automaticamente.
+- Ajuda a separar imagens para revisão manual.
+- Prepara fotos com pessoas para sistemas de análise ou uso posterior.
 
-### Observações importantes
+### Exemplo de execução
 
-- Essa ferramenta não apaga as fotos originais, ela apenas as move para outra pasta.
-- É preciso ter as bibliotecas Python instaladas (`opencv-python`, `numpy`, `pandas`, etc.).
-- Se a pasta `/mnt/projetofotos` não existir, o script avisa e para.
+```bash
+python3 /code/code/classificar_fotos.py --pasta /mnt/projetofotos --copiar
+```
 
-### Por que isso pode ser útil
-
-- Organizar fotos automaticamente.
-- Separar imagens que precisam de revisão manual.
-- Preparar um conjunto de fotos com pessoas para usar em outros sistemas.
+No exemplo acima:
+- `--pasta` indica a pasta com as fotos
+- `--copiar` faz cópia em vez de mover os arquivos
+- `--verbose` pode ser usado para ver mais detalhes
