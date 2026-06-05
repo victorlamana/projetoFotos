@@ -49,6 +49,10 @@ This registers the Jupyter kernel in the container.
 - `requirements.txt` — Python dependency list
 - `code/hello.py` — example Python script
 - `code/test.ipynb` — example notebook
+- `code/classificar_fotos.py` — script principal para classificar fotos
+- `code/classificar_fotos_helpers.py` — funções de apoio, configuração de detectores e utilitários
+
+O script principal importa o módulo de apoio para manter o código organizado.
 
 The `code` directory is part of the repository root and is available inside the container at `/code/code`.
 
