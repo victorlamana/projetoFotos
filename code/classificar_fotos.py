@@ -11,6 +11,7 @@ Uso
 Exemplo
 -------
     python3 classificar_fotos.py --pasta /mnt/projetofotos --copiar
+    
 """
 
 import argparse
