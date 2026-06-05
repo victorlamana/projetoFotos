@@ -10,15 +10,13 @@
         "ms-python.python",
         "ms-python.vscode-pylance",
         "ms-python.black-formatter",
-        "ms-python.isort",
-        "ms-python.flake8"
+        "ms-python.isort"
       ],
       "settings": {
         "python.defaultInterpreterPath": "/usr/local/bin/python",
         "python.formatting.provider": "black",
         "python.linting.enabled": true,
         "python.linting.pylintEnabled": true,
-        "python.linting.flake8Enabled": true,
         "terminal.integrated.shell.linux": "/bin/bash"
       }
     }

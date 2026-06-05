@@ -25,10 +25,10 @@ import cv2
 # Esses parâmetros podem ser ajustados para alterar o comportamento do modelo
 # sem precisar trocar o classificador Haar Cascade.
 DETECTORES_CONFIG = [
-    ("Rosto frontal",  "haarcascade_frontalface_default.xml", 1.1, 5),
-    ("Rosto de perfil","haarcascade_profileface.xml",         1.1, 5),
-    ("Corpo inteiro",  "haarcascade_fullbody.xml",            1.05, 3),
-    ("Corpo superior", "haarcascade_upperbody.xml",           1.1, 3),
+    ("Rosto frontal","haarcascade_frontalface_default.xml", 1.1, 5),
+    ("Rosto de perfil","haarcascade_profileface.xml",1.1, 5),
+    ("Corpo inteiro","haarcascade_fullbody.xml",1.05, 3),
+    ("Corpo superior","haarcascade_upperbody.xml",1.1, 3),
 ]
 
 # Extensões de imagem aceitas
