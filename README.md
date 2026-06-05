@@ -87,3 +87,57 @@ black --check .
 # Run linting
 pylint **/*.py
 ```
+
+## O que faz `classificar_fotos.py`
+
+Este script percorre uma pasta de fotos e separa cada imagem em duas pastas diferentes:
+- `people`: quando a imagem tem uma pessoa
+- `no_people`: quando a imagem não tem pessoa
+
+### Passo a passo para quem é leigo
+
+1. **Abrir o terminal no VS Code**
+   - Use o terminal integrado do container.
+   - Certifique-se de estar na pasta `/code`.
+
+2. **Executar o script**
+   - O comando é:
+     ```bash
+     python3 /code/code/classificar_fotos.py --pasta /mnt/projetofotos
+     ```
+   - `--pasta /mnt/projetofotos` diz onde estão as fotos que você quer classificar.
+
+3. **O que o script faz internamente**
+   - Ele começa lendo todas as imagens dentro da pasta indicada.
+   - Cria duas pastas de saída dentro da mesma pasta:
+     - `/mnt/projetofotos/people`
+     - `/mnt/projetofotos/no_people`
+   - Para cada imagem, ele tenta identificar se há uma pessoa nela.
+   - Se detectar uma pessoa, a imagem vai para `people`.
+   - Caso contrário, a imagem vai para `no_people`.
+
+4. **Como ele detecta pessoas**
+   - Primeiro, tenta usar um modelo de inteligência artificial chamado `MobileNet-SSD`.
+   - Esse modelo é baixado automaticamente, se ainda não estiver no sistema.
+   - Se esse modelo não funcionar, o script usa um método alternativo chamado `HOG`.
+   - O importante é: ele tenta primeiro a melhor opção e depois usa uma segunda forma quando necessário.
+
+5. **O que acontece se a imagem não puder ser lida**
+   - O script pula a imagem e mostra uma mensagem.
+   - Assim ele não para no meio do trabalho.
+
+6. **O resultado final**
+   - No final, ele mostra quantas fotos foram processadas.
+   - Também mostra quantas imagens foram movidas para `people` e quantas foram movidas para `no_people`.
+
+### Observações importantes
+
+- Essa ferramenta não apaga as fotos originais, ela apenas as move para outra pasta.
+- É preciso ter as bibliotecas Python instaladas (`opencv-python`, `numpy`, `pandas`, etc.).
+- Se a pasta `/mnt/projetofotos` não existir, o script avisa e para.
+
+### Por que isso pode ser útil
+
+- Organizar fotos automaticamente.
+- Separar imagens que precisam de revisão manual.
+- Preparar um conjunto de fotos com pessoas para usar em outros sistemas.

@@ -2,8 +2,11 @@
 classificar_fotos.py
 ====================
 Classifica fotos em uma pasta de acordo com a presença de pessoas,
-usando detectores Haar Cascade do OpenCV (rosto frontal, rosto de perfil
-e corpo inteiro).
+usando detectores Haar Cascade do OpenCV.
+
+Haar Cascade é uma técnica clássica de visão computacional que usa
+modelos pré-treinados em arquivos XML. O OpenCV fornece vários desses
+classificadores para encontrar rostos, perfis e corpos em imagens.
 
 Estrutura de saída
 ------------------
@@ -14,7 +17,7 @@ Estrutura de saída
 
 Uso
 ---
-    python3 classificar_fotos.py [--pasta <caminho>] [--mover | --copiar] [--verbose]
+    python3 classificar_fotos.py [--pasta <caminho>] [--copiar] [--verbose]
 
 Argumentos opcionais
 --------------------
@@ -40,9 +43,16 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 # Cada entrada é (nome_legível, arquivo_xml, escala, vizinhos_mínimos)
-#   - escala: quanto a imagem é reduzida a cada passo (1.1 = 10 % menor)
-#   - vizinhos_mínimos: quantas detecções sobrepostas são necessárias para
-#     confirmar uma região (valor alto → menos falsos positivos)
+#   - escala (scaleFactor): define o quanto a janela de detecção é reduzida a
+#     cada passagem no algoritmo. Valores menores detectam objetos de diferentes
+#     tamanhos, mas tornam a busca mais lenta.
+#   - vizinhos_mínimos (minNeighbors): quantas detecções vizinhas são necessárias
+#     para considerar um resultado como válido. Valores maiores diminuem falsos
+#     positivos e tornam a detecção mais rígida.
+#
+# Ajustar esses parâmetros é uma forma simples de parametrizar o modelo.
+# Por exemplo, para detectar rostos pequenos ou imagens mais detalhadas, use
+# um scaleFactor mais baixo ou um minNeighbors menor.
 DETECTORES_CONFIG = [
     ("Rosto frontal",  "haarcascade_frontalface_default.xml", 1.1, 5),
     ("Rosto de perfil","haarcascade_profileface.xml",         1.1, 5),
@@ -61,6 +71,10 @@ EXTENSOES_IMAGEM = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
 def carregar_detectores() -> list[tuple[str, cv2.CascadeClassifier]]:
     """
     Carrega os classificadores Haar Cascade do OpenCV.
+
+    Haar Cascade é uma técnica clássica de visão computacional que usa
+    padrões pré-treinados para detectar formas como rostos e corpos.
+    Esses padrões são armazenados em arquivos XML e fazem parte do OpenCV.
 
     Retorna uma lista de tuplas (nome, classificador).
     Lança RuntimeError se nenhum classificador puder ser carregado.
@@ -112,13 +126,20 @@ def tem_pessoa(caminho_imagem: str,
     if img is None:
         return None  # arquivo corrompido ou formato não suportado
 
-    # Converte para escala de cinza (Haar Cascade opera em intensidade)
+    # Converte para escala de cinza porque os classificadores Haar Cascade
+    # trabalham com intensidade de pixels e não com cores.
     cinza = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
-    # Equaliza o histograma para melhorar detecção em imagens escuras/claras
+    # Equaliza o histograma para tornar contraste mais uniforme. Isso pode ajudar
+    # a detectar objetos em imagens escuras ou muito claras.
     cinza = cv2.equalizeHist(cinza)
 
     for (nome, clf), (_, _, escala, vizinhos) in zip(detectores, DETECTORES_CONFIG):
+        # detectMultiScale3 retorna caixas, níveis de rejeição e pesos.
+        # O parâmetro scaleFactor controla a escala das janelas de busca.
+        # O parâmetro minNeighbors controla quantas janelas sobrepostas são
+        # necessárias para confirmar uma detecção.
+        # minSize define o menor tamanho de objeto que será considerado.
         regioes, _, pesos = clf.detectMultiScale3(
             cinza,
             scaleFactor=escala,
@@ -148,9 +169,9 @@ def criar_pastas_saida(pasta_raiz: Path) -> dict[str, Path]:
     Retorna um dicionário com as chaves 'com_pessoas', 'sem_pessoas', 'erros'.
     """
     destinos = {
-        "com_pessoas":  pasta_raiz / "com_pessoas",
-        "sem_pessoas":  pasta_raiz / "sem_pessoas",
-        "erros":        pasta_raiz / "erros",
+        "com_pessoas":  pasta_raiz / "output/com_pessoas",
+        "sem_pessoas":  pasta_raiz / "output/sem_pessoas",
+        "erros":        pasta_raiz / "output/erros",
     }
     for pasta in destinos.values():
         pasta.mkdir(parents=True, exist_ok=True)
@@ -237,6 +258,9 @@ def processar_pasta(pasta_raiz: str, copiar: bool = False, verbose: bool = False
         print("[aviso] Nenhuma imagem encontrada na pasta raiz.")
         return
 
+    # O script processa apenas arquivos de imagem na pasta raiz, e ignora as
+    # subpastas de saída criadas pelo próprio processo. Isso evita que uma
+    # imagem já movida seja processada novamente em outra execução.
     print(f"[3/3] Processando {len(arquivos)} imagem(ns)...\n")
 
     contagem = {"com_pessoas": 0, "sem_pessoas": 0, "erros": 0}
