@@ -1,6 +1,4 @@
-black
-pylint
-pytest
-pandas
-numpy
-opencv-python
+Pillow>=10.4.0
+pillow-heif>=0.18.0
+tqdm>=4.66.0
+pytest>=8.3.0

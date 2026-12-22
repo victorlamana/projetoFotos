@@ -1,13 +1,19 @@
 services:
-  app:
+  organizador:
     build:
       context: .
-      dockerfile: .devcontainer/Dockerfile
-    container_name: projetofotos
-    working_dir: /code
+      dockerfile: Dockerfile
+    container_name: organizador-fotos-familia
+    environment:
+      - INPUT_DIR=/data/input
+      - OUTPUT_DIR=/data/output
+      - DRY_RUN=${DRY_RUN:-true}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - TZ=${TZ:-America/Sao_Paulo}
     volumes:
-      - .:/code
-      - ${FOTOS_DIR:-./fotos}:/mnt/projetofotos
+      # Origem em modo somente leitura (:ro) — seus arquivos originais NUNCA são modificados ou apagados
+      - ${HOST_INPUT_DIR:-./input}:/data/input:ro
+      # Destino onde os arquivos organizados e o relatório CSV serão gravados
+      - ${HOST_OUTPUT_DIR:-./output}:/data/output
     stdin_open: true
     tty: true
-    command: ["python3", "code/classificar_fotos.py", "--pasta", "/mnt/projetofotos", "--copiar"]
