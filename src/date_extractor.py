@@ -23,21 +23,27 @@ METADATA_DATE_TAGS: tuple[str, ...] = (
     "CreateDate",
     "MediaCreateDate",
     "TrackCreateDate",
+    "ModifyDate",
 )
 
 # 1. Data e hora completas:
 #    Exemplos: VID_20210715_143022, PXL_20220304_180512345,
-#              2021-07-15_14-30-22, 2021-07-15 14.30.22, Screenshot_20230510-142311
+#              2021-07-15_14-30-22, 2021-07-15 14.30.22, Screenshot_20230510-142311,
+#              WhatsApp Image 2023-06-02 at 22.13.38, Imagem do WhatsApp de 2023-06-02 à(s) 22.13.38,
+#              WhatsApp Image 2023-06-02 at 9.13.38 PM
 _RE_FULL_DATETIME = re.compile(
     r"(?<!\d)"
-    r"((?:199\d|20\d{2}))[-_.]?"
-    r"(0[1-9]|1[0-2])[-_.]?"
-    r"(0[1-9]|[12]\d|3[01])"
-    r"[\s_\-T.]"
-    r"([01]\d|2[0-3])[-_.:]?"
-    r"([0-5]\d)[-_.:]?"
-    r"([0-5]\d)"
-    r"(?:\d{1,3})?(?!\d)"
+    r"(?P<year>(?:199\d|20\d{2}))[-_.]?"
+    r"(?P<month>0[1-9]|1[0-2])[-_.]?"
+    r"(?P<day>0[1-9]|[12]\d|3[01])"
+    r"(?:[\s_\-T.]+|[\s_\-]+(?:at|às|as|à\(s\)|a\(s\))[\s_\-]+)"
+    r"(?:"
+    r"(?P<h_sep>[01]?\d|2[0-3])[-_.:](?P<m_sep>[0-5]\d)[-_.:](?P<s_sep>[0-5]\d)"
+    r"|(?P<h_cmp>[01]\d|2[0-3])(?P<m_cmp>[0-5]\d)(?P<s_cmp>[0-5]\d)(?:\d{1,3})?"
+    r")"
+    r"(?:\s*(?P<ampm>[AP]M)(?![A-Za-z]))?"
+    r"(?!\d)",
+    re.IGNORECASE,
 )
 
 # 2. Data com separadores: YYYY-MM-DD, YYYY_MM_DD, YYYY.MM.DD
@@ -101,7 +107,28 @@ def extract_date_from_filename(
     stem = file_path.stem
 
     for match in _RE_FULL_DATETIME.finditer(stem):
-        year, month, day, hour, minute, second = (int(g) for g in match.groups())
+        year = int(match.group("year"))
+        month = int(match.group("month"))
+        day = int(match.group("day"))
+        if match.group("h_sep") is not None:
+            hour = int(match.group("h_sep"))
+            minute = int(match.group("m_sep"))
+            second = int(match.group("s_sep"))
+        else:
+            hour = int(match.group("h_cmp"))
+            minute = int(match.group("m_cmp"))
+            second = int(match.group("s_cmp"))
+
+        ampm = match.group("ampm")
+        if ampm is not None:
+            if hour == 0 or hour > 12:
+                continue
+            ampm_upper = ampm.upper()
+            if ampm_upper == "PM" and hour < 12:
+                hour += 12
+            elif ampm_upper == "AM" and hour == 12:
+                hour = 0
+
         dt = _safe_datetime(year, month, day, hour, minute, second, now=now)
         if dt is not None:
             return ExtractedDate(
@@ -201,6 +228,7 @@ def _run_exiftool_read(paths: list[Path]) -> list[dict] | None:
         "-CreateDate",
         "-MediaCreateDate",
         "-TrackCreateDate",
+        "-ModifyDate",
         *[str(p) for p in paths],
     ]
     try:
@@ -266,6 +294,42 @@ def extract_metadata_dates_batch(
                 results[path] = _extract_best_date_from_exif_entry(entry, now=now)
 
     return results
+
+
+def extract_oldest_filesystem_date(
+    file_path: Path,
+    now: datetime | None = None,
+) -> ExtractedDate | None:
+    """Retorna a data válida mais antiga entre criado, modificado e acessado do arquivo."""
+    try:
+        stat = file_path.stat()
+    except OSError as exc:
+        logger.warning("Não foi possível ler timestamps do sistema de arquivos (%s): %s", file_path, exc)
+        return None
+
+    raw_timestamps: list[float] = []
+    birthtime = getattr(stat, "st_birthtime", None)
+    if birthtime is not None:
+        raw_timestamps.append(birthtime)
+    raw_timestamps.extend([stat.st_mtime, stat.st_ctime, stat.st_atime])
+
+    valid_dates: list[datetime] = []
+    for ts in raw_timestamps:
+        try:
+            dt = datetime.fromtimestamp(ts).replace(microsecond=0)
+        except (OSError, OverflowError, ValueError):
+            continue
+        if is_valid_date(dt, now=now):
+            valid_dates.append(dt)
+
+    if not valid_dates:
+        return None
+
+    return ExtractedDate(
+        dt=min(valid_dates),
+        precision=DatePrecision.FULL_DATETIME,
+        source_detail="filesystem:oldest",
+    )
 
 
 def choose_date(

@@ -22,6 +22,7 @@ from src.date_extractor import (
     choose_date,
     extract_date_from_filename,
     extract_metadata_dates_batch,
+    extract_oldest_filesystem_date,
 )
 from src.hasher import compute_sha256
 from src.metadata_writer import apply_metadata_and_mtime
@@ -256,7 +257,13 @@ def run_organization(config: AppConfig) -> tuple[ExecutionSummary, list[ReportRe
             try:
                 filename_date = extract_date_from_filename(item.path)
                 metadata_date = metadata_dates.get(item.path)
+                if filename_date is None and metadata_date is None:
+                    metadata_date = extract_oldest_filesystem_date(item.path)
                 chosen_date, rule = choose_date(filename_date, metadata_date)
+                used_fs_date = (
+                    metadata_date is not None
+                    and metadata_date.source_detail == "filesystem:oldest"
+                )
 
                 fn_str = filename_date.format_for_report() if filename_date else ""
                 meta_str = metadata_date.format_for_report() if metadata_date else ""
@@ -289,6 +296,10 @@ def run_organization(config: AppConfig) -> tuple[ExecutionSummary, list[ReportRe
                     _copy_file(item.path, dest_path, config.dry_run)
 
                     obs_parts: list[str] = []
+                    if used_fs_date:
+                        obs_parts.append(
+                            "Data obtida do sistema de arquivos (mais antiga entre criado/modificado/acessado)"
+                        )
                     if config.dry_run:
                         obs_parts.append("[DRY-RUN] Arquivo não copiado (simulação)")
                     else:
