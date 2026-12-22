@@ -1,0 +1,13 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: .devcontainer/Dockerfile
+    container_name: projetofotos
+    working_dir: /code
+    volumes:
+      - .:/code
+      - ${FOTOS_DIR:-./fotos}:/mnt/projetofotos
+    stdin_open: true
+    tty: true
+    command: ["python3", "code/classificar_fotos.py", "--pasta", "/mnt/projetofotos", "--copiar"]
