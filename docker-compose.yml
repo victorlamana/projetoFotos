@@ -8,6 +8,7 @@ services:
       - INPUT_DIR=/data/input
       - OUTPUT_DIR=/data/output
       - DRY_RUN=${DRY_RUN:-true}
+      - WORKERS=${WORKERS:-4}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - TZ=${TZ:-America/Sao_Paulo}
     volumes:

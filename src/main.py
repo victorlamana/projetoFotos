@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from src.config import AppConfig
+from src.config import AppConfig, DEFAULT_WORKERS
 from src.organizer import run_organization
 
 
@@ -21,6 +21,10 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
     env_output = os.getenv("OUTPUT_DIR", "/data/output")
     env_dry_run = _parse_bool_env(os.getenv("DRY_RUN"), default=True)
     env_log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+    try:
+        env_workers = max(1, int(os.getenv("WORKERS", str(DEFAULT_WORKERS))))
+    except ValueError:
+        env_workers = DEFAULT_WORKERS
 
     parser = argparse.ArgumentParser(
         prog="organizador-fotos",
@@ -66,6 +70,13 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         help=f"Nível de detalhe dos logs (padrão: {env_log_level})",
     )
+    parser.add_argument(
+        "--workers",
+        dest="workers",
+        type=int,
+        default=env_workers,
+        help=f"Número de threads paralelas na Fase 1 (padrão: {env_workers})",
+    )
 
     args = parser.parse_args(argv)
     return AppConfig(
@@ -73,6 +84,7 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
         output_dir=args.output_dir,
         dry_run=args.dry_run,
         log_level=args.log_level,
+        workers=max(1, args.workers),
     )
 
 

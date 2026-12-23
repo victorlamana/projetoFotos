@@ -1,10 +1,12 @@
-"""Orquestração principal: varredura, validação, deduplicação, organização e relatório."""
+"""Orquestração principal: varredura, validação paralela, deduplicação, organização e CSV incremental."""
 
 import logging
 import os
 import shutil
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,7 +27,7 @@ from src.date_extractor import (
     extract_oldest_filesystem_date,
 )
 from src.hasher import compute_sha256
-from src.metadata_writer import apply_metadata_and_mtime
+from src.metadata_writer import ExifToolSession, apply_metadata_and_mtime
 from src.models import (
     DateRule,
     ExecutionSummary,
@@ -38,7 +40,7 @@ from src.naming import (
     build_organized_filename,
     resolve_collision,
 )
-from src.reporter import write_csv_report
+from src.reporter import IncrementalCsvReporter
 from src.validator import validate_media_file
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,7 @@ class _ScannedItem:
     media_type: MediaType
     sha256: str = ""
     error_reason: str = ""
+    unexpected_error: str = ""
 
 
 def classify_extension(file_path: Path) -> MediaType | None:
@@ -75,6 +78,31 @@ def discover_media_files(input_dir: Path) -> list[tuple[Path, MediaType]]:
     return discovered
 
 
+def _scan_single_file(file_path: Path, media_type: MediaType) -> _ScannedItem:
+    """Valida integridade e calcula SHA-256 de um único arquivo (thread-safe)."""
+    try:
+        is_valid, reason = validate_media_file(file_path, media_type)
+        if not is_valid:
+            return _ScannedItem(
+                path=file_path,
+                media_type=media_type,
+                error_reason=reason,
+            )
+        file_hash = compute_sha256(file_path)
+        return _ScannedItem(
+            path=file_path,
+            media_type=media_type,
+            sha256=file_hash,
+        )
+    except Exception as exc:
+        logger.exception("Erro inesperado na Fase 1 ao processar %s", file_path)
+        return _ScannedItem(
+            path=file_path,
+            media_type=media_type,
+            unexpected_error=f"Erro inesperado na validação/hash: {exc}",
+        )
+
+
 def _copy_file(src: Path, dest: Path, dry_run: bool) -> None:
     if dry_run:
         return
@@ -93,8 +121,11 @@ def run_organization(config: AppConfig) -> tuple[ExecutionSummary, list[ReportRe
         raise FileNotFoundError(f"Diretório de entrada não encontrado: {config.input_dir}")
 
     config.output_dir.mkdir(parents=True, exist_ok=True)
+    report_path = config.output_dir / REPORT_FILENAME
+    workers = max(1, config.workers)
+
     mode_label = "SIMULAÇÃO (DRY-RUN)" if config.dry_run else "EXECUÇÃO REAL"
-    logger.info("Iniciando organização em modo %s", mode_label)
+    logger.info("Iniciando organização em modo %s (workers=%d)", mode_label, workers)
     logger.info("Origem (somente leitura): %s", config.input_dir)
     logger.info("Destino: %s", config.output_dir)
 
@@ -102,118 +133,132 @@ def run_organization(config: AppConfig) -> tuple[ExecutionSummary, list[ReportRe
     summary.total_lido = len(media_files)
     logger.info("Arquivos de mídia encontrados: %d", summary.total_lido)
 
+    # Fase 1: Validação de integridade + cálculo de SHA-256 em paralelo,
+    # preservando a ordem determinística de descoberta para escolha da 1ª ocorrência.
+    scanned_results: list[_ScannedItem | None] = [None] * len(media_files)
+    if media_files:
+        if workers == 1:
+            for idx, (file_path, media_type) in enumerate(
+                tqdm(
+                    media_files,
+                    desc="Fase 1/2 - Validando e calculando SHA-256",
+                    unit="arq",
+                )
+            ):
+                scanned_results[idx] = _scan_single_file(file_path, media_type)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                future_to_idx = {
+                    executor.submit(_scan_single_file, file_path, media_type): idx
+                    for idx, (file_path, media_type) in enumerate(media_files)
+                }
+                with tqdm(
+                    total=len(media_files),
+                    desc=f"Fase 1/2 - Validando e calculando SHA-256 ({workers}x)",
+                    unit="arq",
+                ) as pbar:
+                    for future in as_completed(future_to_idx):
+                        idx = future_to_idx[future]
+                        scanned_results[idx] = future.result()
+                        pbar.update(1)
+
     corrupted_items: list[_ScannedItem] = []
     valid_by_hash: dict[str, list[_ScannedItem]] = defaultdict(list)
 
-    # Fase 1: Validação de integridade + cálculo de SHA-256
-    for file_path, media_type in tqdm(
-        media_files,
-        desc="Fase 1/2 - Validando e calculando SHA-256",
-        unit="arq",
-    ):
-        try:
-            is_valid, reason = validate_media_file(file_path, media_type)
-            if not is_valid:
-                corrupted_items.append(
-                    _ScannedItem(
-                        path=file_path,
-                        media_type=media_type,
-                        error_reason=reason,
-                    )
-                )
+    with IncrementalCsvReporter(report_path) as reporter:
+        def _emit(record: ReportRecord) -> None:
+            records.append(record)
+            reporter.write(record)
+
+        for item in scanned_results:
+            if item is None:
                 continue
-
-            file_hash = compute_sha256(file_path)
-            valid_by_hash[file_hash].append(
-                _ScannedItem(
-                    path=file_path,
-                    media_type=media_type,
-                    sha256=file_hash,
-                )
-            )
-        except Exception as exc:
-            logger.exception("Erro inesperado na Fase 1 ao processar %s", file_path)
-            summary.erros += 1
-            records.append(
-                ReportRecord(
-                    caminho_origem=str(file_path),
-                    caminho_destino="",
-                    status=FileStatus.ERRO,
-                    regra_aplicada=DateRule.NENHUMA,
-                    observacao=f"Erro inesperado na validação/hash: {exc}",
-                )
-            )
-
-    # Separa grupos de duplicatas vs arquivos únicos
-    duplicate_groups: list[list[_ScannedItem]] = []
-    unique_items: list[_ScannedItem] = []
-    for group in valid_by_hash.values():
-        if len(group) > 1:
-            duplicate_groups.append(group)
-        else:
-            unique_items.append(group[0])
-
-    # Extração de metadados em lote apenas para arquivos válidos e únicos
-    logger.info(
-        "Extraindo metadados via exiftool para %d arquivo(s) único(s)...",
-        len(unique_items),
-    )
-    metadata_dates = (
-        extract_metadata_dates_batch([item.path for item in unique_items])
-        if unique_items
-        else {}
-    )
-
-    total_phase2 = (
-        len(corrupted_items)
-        + sum(len(g) for g in duplicate_groups)
-        + len(unique_items)
-    )
-
-    # Fase 2: Cópia / simulação, padronização de nomes e metadados
-    with tqdm(
-        total=total_phase2,
-        desc="Fase 2/2 - Organizando e padronizando",
-        unit="arq",
-    ) as pbar:
-        # 2A. Corrompidos
-        for item in corrupted_items:
-            try:
-                base_dest = config.output_dir / DIR_CORROMPIDOS / item.path.name
-                dest_path = resolve_collision(base_dest, reserved_destinations)
-                _copy_file(item.path, dest_path, config.dry_run)
-                summary.corrompidos += 1
-                obs = item.error_reason
-                if config.dry_run:
-                    obs = f"[DRY-RUN] {obs}"
-                records.append(
-                    ReportRecord(
-                        caminho_origem=str(item.path),
-                        caminho_destino=str(dest_path),
-                        status=FileStatus.CORROMPIDO,
-                        regra_aplicada=DateRule.NENHUMA,
-                        observacao=obs,
-                    )
-                )
-            except Exception as exc:
-                logger.exception("Erro ao copiar arquivo corrompido %s", item.path)
+            if item.unexpected_error:
                 summary.erros += 1
-                records.append(
+                _emit(
                     ReportRecord(
                         caminho_origem=str(item.path),
                         caminho_destino="",
                         status=FileStatus.ERRO,
                         regra_aplicada=DateRule.NENHUMA,
-                        observacao=f"Erro ao copiar corrompido: {exc}",
+                        observacao=item.unexpected_error,
                     )
                 )
-            finally:
-                pbar.update(1)
+            elif item.error_reason:
+                corrupted_items.append(item)
+            else:
+                valid_by_hash[item.sha256].append(item)
 
-        # 2B. Duplicatas (TODAS as ocorrências vão para Duplicatas/)
-        for group in duplicate_groups:
-            group_size = len(group)
-            for idx, item in enumerate(group, start=1):
+        # Separa 1ª ocorrência (organizada normalmente) vs ocorrências extras (Duplicatas/)
+        primary_items: list[_ScannedItem] = []
+        duplicates_by_primary: dict[Path, list[_ScannedItem]] = {}
+        extra_duplicates: list[tuple[_ScannedItem, _ScannedItem, int]] = []
+
+        for group in valid_by_hash.values():
+            primary = group[0]
+            primary_items.append(primary)
+            if len(group) > 1:
+                extras = group[1:]
+                duplicates_by_primary[primary.path] = extras
+                for idx, dup_item in enumerate(extras, start=1):
+                    extra_duplicates.append((primary, dup_item, idx))
+
+        # Extração de metadados em lote para todos os arquivos principais (1ª ocorrência)
+        logger.info(
+            "Extraindo metadados via exiftool para %d arquivo(s) principal(is)...",
+            len(primary_items),
+        )
+        metadata_dates = (
+            extract_metadata_dates_batch([item.path for item in primary_items])
+            if primary_items
+            else {}
+        )
+
+        total_phase2 = len(corrupted_items) + len(extra_duplicates) + len(primary_items)
+        exif_ctx = nullcontext(None) if config.dry_run else ExifToolSession()
+
+        # Fase 2: Cópia / simulação, padronização de nomes, metadados persistentes e CSV streaming
+        with exif_ctx as exif_session, tqdm(
+            total=total_phase2,
+            desc="Fase 2/2 - Organizando e padronizando",
+            unit="arq",
+        ) as pbar:
+            # 2A. Corrompidos
+            for item in corrupted_items:
+                try:
+                    base_dest = config.output_dir / DIR_CORROMPIDOS / item.path.name
+                    dest_path = resolve_collision(base_dest, reserved_destinations)
+                    _copy_file(item.path, dest_path, config.dry_run)
+                    summary.corrompidos += 1
+                    obs = item.error_reason
+                    if config.dry_run:
+                        obs = f"[DRY-RUN] {obs}"
+                    _emit(
+                        ReportRecord(
+                            caminho_origem=str(item.path),
+                            caminho_destino=str(dest_path),
+                            status=FileStatus.CORROMPIDO,
+                            regra_aplicada=DateRule.NENHUMA,
+                            observacao=obs,
+                        )
+                    )
+                except Exception as exc:
+                    logger.exception("Erro ao copiar arquivo corrompido %s", item.path)
+                    summary.erros += 1
+                    _emit(
+                        ReportRecord(
+                            caminho_origem=str(item.path),
+                            caminho_destino="",
+                            status=FileStatus.ERRO,
+                            regra_aplicada=DateRule.NENHUMA,
+                            observacao=f"Erro ao copiar corrompido: {exc}",
+                        )
+                    )
+                finally:
+                    pbar.update(1)
+
+            # 2B. Duplicatas extras (2ª ocorrência em diante vão para Duplicatas/)
+            for primary, item, idx in extra_duplicates:
                 try:
                     dest_path = build_duplicate_path(
                         config.output_dir,
@@ -223,126 +268,154 @@ def run_organization(config: AppConfig) -> tuple[ExecutionSummary, list[ReportRe
                     )
                     _copy_file(item.path, dest_path, config.dry_run)
                     summary.duplicatas += 1
-                    obs = f"Duplicata idêntica (ocorrência {idx} de {group_size})"
+                    same_dir = item.path.parent == primary.path.parent
+                    loc_label = "MESMA_PASTA" if same_dir else "PASTA_DIFERENTE"
+                    loc_text = "mesma pasta" if same_dir else "pasta diferente"
+                    obs = f"Duplicata #{idx} de {primary.path} ({loc_text})"
                     if config.dry_run:
                         obs = f"[DRY-RUN] {obs}"
-                    records.append(
+                    _emit(
                         ReportRecord(
                             caminho_origem=str(item.path),
                             caminho_destino=str(dest_path),
                             status=FileStatus.DUPLICATA,
                             regra_aplicada=DateRule.NENHUMA,
                             sha256=item.sha256,
+                            duplicata_de=str(primary.path),
+                            localizacao_duplicata=loc_label,
                             observacao=obs,
                         )
                     )
                 except Exception as exc:
                     logger.exception("Erro ao copiar duplicata %s", item.path)
                     summary.erros += 1
-                    records.append(
+                    _emit(
                         ReportRecord(
                             caminho_origem=str(item.path),
                             caminho_destino="",
                             status=FileStatus.ERRO,
                             regra_aplicada=DateRule.NENHUMA,
                             sha256=item.sha256,
+                            duplicata_de=str(primary.path),
                             observacao=f"Erro ao copiar duplicata: {exc}",
                         )
                     )
                 finally:
                     pbar.update(1)
 
-        # 2C. Únicos válidos -> Organizados ou Sem_Data
-        for item in unique_items:
-            try:
-                filename_date = extract_date_from_filename(item.path)
-                metadata_date = metadata_dates.get(item.path)
-                if filename_date is None and metadata_date is None:
-                    metadata_date = extract_oldest_filesystem_date(item.path)
-                chosen_date, rule = choose_date(filename_date, metadata_date)
-                used_fs_date = (
-                    metadata_date is not None
-                    and metadata_date.source_detail == "filesystem:oldest"
-                )
-
-                fn_str = filename_date.format_for_report() if filename_date else ""
-                meta_str = metadata_date.format_for_report() if metadata_date else ""
-
-                if chosen_date is None:
-                    base_dest = config.output_dir / DIR_SEM_DATA / item.path.name
-                    dest_path = resolve_collision(base_dest, reserved_destinations)
-                    _copy_file(item.path, dest_path, config.dry_run)
-                    summary.sem_data += 1
-                    obs = "Nenhuma data válida encontrada no nome ou metadados"
-                    if config.dry_run:
-                        obs = f"[DRY-RUN] {obs}"
-                    records.append(
-                        ReportRecord(
-                            caminho_origem=str(item.path),
-                            caminho_destino=str(dest_path),
-                            status=FileStatus.SEM_DATA,
-                            data_nome_arquivo=fn_str,
-                            data_metadata=meta_str,
-                            data_escolhida="",
-                            regra_aplicada=rule,
-                            sha256=item.sha256,
-                            observacao=obs,
-                        )
+            # 2C. Arquivos principais (1ª ocorrência) -> Organizados ou Sem_Data
+            for item in primary_items:
+                try:
+                    filename_date = extract_date_from_filename(item.path)
+                    metadata_date = metadata_dates.get(item.path)
+                    if filename_date is None and metadata_date is None:
+                        metadata_date = extract_oldest_filesystem_date(item.path)
+                    chosen_date, rule = choose_date(filename_date, metadata_date)
+                    used_fs_date = (
+                        metadata_date is not None
+                        and metadata_date.source_detail == "filesystem:oldest"
                     )
-                else:
-                    year_dir = config.output_dir / f"{chosen_date.dt.year:04d}"
-                    new_name = build_organized_filename(item.path, chosen_date, item.sha256)
-                    dest_path = resolve_collision(year_dir / new_name, reserved_destinations)
-                    _copy_file(item.path, dest_path, config.dry_run)
 
-                    obs_parts: list[str] = []
-                    if used_fs_date:
-                        obs_parts.append(
-                            "Data obtida do sistema de arquivos (mais antiga entre criado/modificado/acessado)"
+                    fn_str = filename_date.format_for_report() if filename_date else ""
+                    meta_str = metadata_date.format_for_report() if metadata_date else ""
+
+                    # Informações de duplicatas associadas a esta 1ª ocorrência
+                    item_dups = duplicates_by_primary.get(item.path, [])
+                    primary_dup_loc = ""
+                    primary_dup_note = ""
+                    if item_dups:
+                        has_same = any(d.path.parent == item.path.parent for d in item_dups)
+                        has_diff = any(d.path.parent != item.path.parent for d in item_dups)
+                        if has_same and has_diff:
+                            primary_dup_loc = "MESMA_E_DIFERENTE"
+                        elif has_same:
+                            primary_dup_loc = "MESMA_PASTA"
+                        else:
+                            primary_dup_loc = "PASTA_DIFERENTE"
+                        dup_paths_str = ", ".join(str(d.path) for d in item_dups)
+                        primary_dup_note = (
+                            f"Original mantido; {len(item_dups)} duplicata(s) encontrada(s) em: {dup_paths_str}"
                         )
-                    if config.dry_run:
-                        obs_parts.append("[DRY-RUN] Arquivo não copiado (simulação)")
+
+                    if chosen_date is None:
+                        base_dest = config.output_dir / DIR_SEM_DATA / item.path.name
+                        dest_path = resolve_collision(base_dest, reserved_destinations)
+                        _copy_file(item.path, dest_path, config.dry_run)
+                        summary.sem_data += 1
+                        obs_parts = ["Nenhuma data válida encontrada no nome ou metadados"]
+                        if primary_dup_note:
+                            obs_parts.append(primary_dup_note)
+                        if config.dry_run:
+                            obs_parts.insert(0, "[DRY-RUN]")
+                        _emit(
+                            ReportRecord(
+                                caminho_origem=str(item.path),
+                                caminho_destino=str(dest_path),
+                                status=FileStatus.SEM_DATA,
+                                data_nome_arquivo=fn_str,
+                                data_metadata=meta_str,
+                                data_escolhida="",
+                                regra_aplicada=rule,
+                                sha256=item.sha256,
+                                localizacao_duplicata=primary_dup_loc,
+                                observacao="; ".join(obs_parts),
+                            )
+                        )
                     else:
-                        meta_warning = apply_metadata_and_mtime(
-                            dest_path,
-                            item.media_type,
-                            chosen_date,
-                        )
-                        if meta_warning:
-                            obs_parts.append(meta_warning)
+                        year_dir = config.output_dir / f"{chosen_date.dt.year:04d}"
+                        new_name = build_organized_filename(item.path, chosen_date, item.sha256)
+                        dest_path = resolve_collision(year_dir / new_name, reserved_destinations)
+                        _copy_file(item.path, dest_path, config.dry_run)
 
-                    summary.organizados += 1
-                    records.append(
+                        obs_parts = []
+                        if primary_dup_note:
+                            obs_parts.append(primary_dup_note)
+                        if used_fs_date:
+                            obs_parts.append(
+                                "Data obtida do sistema de arquivos (mais antiga entre criado/modificado/acessado)"
+                            )
+                        if config.dry_run:
+                            obs_parts.append("[DRY-RUN] Arquivo não copiado (simulação)")
+                        else:
+                            meta_warning = apply_metadata_and_mtime(
+                                dest_path,
+                                item.media_type,
+                                chosen_date,
+                                exif_session=exif_session,
+                            )
+                            if meta_warning:
+                                obs_parts.append(meta_warning)
+
+                        summary.organizados += 1
+                        _emit(
+                            ReportRecord(
+                                caminho_origem=str(item.path),
+                                caminho_destino=str(dest_path),
+                                status=FileStatus.ORGANIZADO,
+                                data_nome_arquivo=fn_str,
+                                data_metadata=meta_str,
+                                data_escolhida=chosen_date.format_for_report(),
+                                regra_aplicada=rule,
+                                sha256=item.sha256,
+                                localizacao_duplicata=primary_dup_loc,
+                                observacao="; ".join(obs_parts),
+                            )
+                        )
+                except Exception as exc:
+                    logger.exception("Erro ao organizar arquivo %s", item.path)
+                    summary.erros += 1
+                    _emit(
                         ReportRecord(
                             caminho_origem=str(item.path),
-                            caminho_destino=str(dest_path),
-                            status=FileStatus.ORGANIZADO,
-                            data_nome_arquivo=fn_str,
-                            data_metadata=meta_str,
-                            data_escolhida=chosen_date.format_for_report(),
-                            regra_aplicada=rule,
+                            caminho_destino="",
+                            status=FileStatus.ERRO,
+                            regra_aplicada=DateRule.NENHUMA,
                             sha256=item.sha256,
-                            observacao="; ".join(obs_parts),
+                            observacao=f"Erro ao organizar: {exc}",
                         )
                     )
-            except Exception as exc:
-                logger.exception("Erro ao organizar arquivo %s", item.path)
-                summary.erros += 1
-                records.append(
-                    ReportRecord(
-                        caminho_origem=str(item.path),
-                        caminho_destino="",
-                        status=FileStatus.ERRO,
-                        regra_aplicada=DateRule.NENHUMA,
-                        sha256=item.sha256,
-                        observacao=f"Erro ao organizar: {exc}",
-                    )
-                )
-            finally:
-                pbar.update(1)
-
-    report_path = config.output_dir / REPORT_FILENAME
-    write_csv_report(records, report_path)
+                finally:
+                    pbar.update(1)
 
     summary.tempo_total_segundos = time.perf_counter() - start_time
     _log_summary(summary, report_path, config.dry_run)

@@ -34,6 +34,7 @@ MIN_VALID_YEAR: int = 1990
 HASH_CHUNK_SIZE: int = 1024 * 1024  # 1 MiB
 EXIFTOOL_BATCH_SIZE: int = 100
 SUBPROCESS_TIMEOUT_SECONDS: int = 60
+DEFAULT_WORKERS: int = 4
 
 DIR_CORROMPIDOS: str = "Corrompidos"
 DIR_DUPLICATAS: str = "Duplicatas"
@@ -49,3 +50,4 @@ class AppConfig:
     output_dir: Path
     dry_run: bool = True
     log_level: str = "INFO"
+    workers: int = DEFAULT_WORKERS

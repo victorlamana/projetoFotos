@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 # Garante que imagens truncadas falhem na decodificação
 ImageFile.LOAD_TRUNCATED_IMAGES = False
 
+# Permite panoramas/fotosferas grandes (até 300 MP) comuns no Google Photos
+# sem abrir mão da proteção contra decompression bombs extremos
+Image.MAX_IMAGE_PIXELS = 300_000_000
+
 try:
     from pillow_heif import register_heif_opener
 

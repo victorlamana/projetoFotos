@@ -63,6 +63,8 @@ class ReportRecord:
     data_escolhida: str = ""
     regra_aplicada: DateRule = DateRule.NENHUMA
     sha256: str = ""
+    duplicata_de: str = ""
+    localizacao_duplicata: str = ""
     observacao: str = ""
 
     def to_csv_dict(self) -> dict[str, str]:
@@ -75,6 +77,8 @@ class ReportRecord:
             "data_escolhida": self.data_escolhida,
             "regra_aplicada": self.regra_aplicada.value,
             "sha256": self.sha256,
+            "duplicata_de": self.duplicata_de,
+            "localizacao_duplicata": self.localizacao_duplicata,
             "observacao": self.observacao,
         }
 

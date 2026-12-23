@@ -17,7 +17,8 @@ Projeto em Python containerizado com **Docker** (otimizado para **Windows + Dock
 
 3. **Deduplicação segura (SHA-256 em streaming):**
    - Calcula o `SHA-256` em blocos de 1 MB (sem estourar memória em vídeos grandes).
-   - Quando dois ou mais arquivos são idênticos byte a byte, **TODOS eles** (inclusive o primeiro) são copiados para `output/Duplicatas/` com sufixos `_dup1`, `_dup2`, etc., para revisão manual posterior. Nenhum arquivo é descartado automaticamente.
+   - Quando dois ou mais arquivos são idênticos byte a byte, a **1ª ocorrência** é organizada normalmente em `output/YYYY/` (ou `output/Sem_Data/`), e apenas as **ocorrências extras** são copiadas para `output/Duplicatas/` com sufixos `_dup1`, `_dup2`, etc.
+   - No relatório CSV, cada duplicata registra o caminho do original em `input/` (`duplicata_de`) e se estava na mesma pasta ou em pasta diferente (`localizacao_duplicata`). Nenhum arquivo é descartado automaticamente.
 
 4. **Extração de data e regra de desempate (1990 até hoje):**
    - Compara a **data extraída do nome do arquivo** (regex para `YYYYMMDD`, `YYYY-MM-DD`, `YYYY_MM_DD`, `IMG-YYYYMMDD-WAxxxx`, `VID_YYYYMMDD_HHMMSS`, `PXL_YYYYMMDD_...`, ou ano isolado `YYYY`) com a **data dos metadados** (`exiftool`: `DateTimeOriginal`, `CreateDate`, `MediaCreateDate`, `TrackCreateDate`).
@@ -116,7 +117,9 @@ Colunas geradas:
 | `data_escolhida` | Data final aplicada após a regra de desempate |
 | `regra_aplicada` | `NOME_ARQUIVO`, `METADATA_MAIS_ANTIGO`, `APENAS_METADATA`, `APENAS_NOME` ou `NENHUMA` |
 | `sha256` | Hash SHA-256 do arquivo válido |
-| `observacao` | Motivo de corrupção, índice de duplicata ou avisos de metadados |
+| `duplicata_de` | Caminho em `/data/input` da 1ª ocorrência mantida (preenchido nas duplicatas) |
+| `localizacao_duplicata` | `MESMA_PASTA`, `PASTA_DIFERENTE` ou `MESMA_E_DIFERENTE` |
+| `observacao` | Motivo de corrupção, caminhos das duplicatas encontradas ou avisos de metadados |
 
 ### 4. Execute a organização real (copiando os arquivos)
 

@@ -17,9 +17,10 @@ from src.date_extractor import (
     extract_date_from_metadata,
     extract_oldest_filesystem_date,
 )
-from src.models import DatePrecision, DateRule, ExtractedDate, FileStatus
+from src.models import DatePrecision, DateRule, ExtractedDate, FileStatus, ReportRecord
 from src.naming import build_organized_filename, sanitize_filename
 from src.organizer import run_organization
+from src.reporter import IncrementalCsvReporter
 
 FIXED_NOW = datetime(2026, 6, 15, 12, 0, 0)
 
@@ -121,6 +122,22 @@ def test_extract_oldest_filesystem_date(tmp_path: Path):
     assert result.source_detail == "filesystem:oldest"
 
 
+def test_incremental_csv_reporter_flushes_each_row(tmp_path: Path):
+    csv_path = tmp_path / "relatorio_execucao.csv"
+    with IncrementalCsvReporter(csv_path) as reporter:
+        reporter.write(
+            ReportRecord(
+                caminho_origem="/data/input/a.jpg",
+                caminho_destino="/data/output/2024/a.jpg",
+                status=FileStatus.ORGANIZADO,
+                regra_aplicada=DateRule.APENAS_NOME,
+            )
+        )
+        # Mesmo antes de fechar o context manager, a linha já deve estar no disco
+        content_mid_run = csv_path.read_text(encoding="utf-8-sig")
+        assert "/data/input/a.jpg" in content_mid_run
+
+
 # ---------------------------------------------------------------------------
 # Teste end-to-end (requer exiftool e ffmpeg instalados — roda no container)
 # ---------------------------------------------------------------------------
@@ -198,12 +215,17 @@ def test_end_to_end_dry_run_and_real_execution(tmp_path: Path, monkeypatch: pyte
     # 4. Foto sem nenhuma data
     _create_jpg(input_dir / "foto_aleatoria.jpg", color=(123, 123, 123))
 
-    # 5. Duplicatas idênticas (2 cópias byte a byte) -> AMBAS devem ir para Duplicatas/
-    dup_src = input_dir / "dup_a" / "mesma_foto.jpg"
-    dup_copy = input_dir / "dup_b" / "mesma_foto.jpg"
+    # 5. Duplicatas idênticas (3 cópias):
+    #    - 1ª ocorrência (dup_a/2021-01-10_dup.jpg) deve ser organizada em 2021/
+    #    - 2ª ocorrência na MESMA pasta (dup_a/2021-01-10_dup_copia.jpg) -> Duplicatas/ (MESMA_PASTA)
+    #    - 3ª ocorrência em PASTA DIFERENTE (dup_b/2021-01-10_dup.jpg) -> Duplicatas/ (PASTA_DIFERENTE)
+    dup_src = input_dir / "dup_a" / "2021-01-10_dup.jpg"
+    dup_same_dir = input_dir / "dup_a" / "2021-01-10_dup_copia.jpg"
+    dup_other_dir = input_dir / "dup_b" / "2021-01-10_dup.jpg"
     _create_jpg(dup_src, color=(200, 100, 50))
-    dup_copy.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(dup_src, dup_copy)
+    shutil.copyfile(dup_src, dup_same_dir)
+    dup_other_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(dup_src, dup_other_dir)
 
     # 6. Arquivo vazio (0 bytes) + arquivo corrompido
     (input_dir / "vazio.jpg").write_bytes(b"")
@@ -235,12 +257,12 @@ def test_end_to_end_dry_run_and_real_execution(tmp_path: Path, monkeypatch: pyte
 
     monkeypatch.setattr("src.organizer.extract_oldest_filesystem_date", _fake_fs_extractor)
 
-    # --- Execução 1: DRY-RUN ---
+    # --- Execução 1: DRY-RUN (com 4 workers paralelos) ---
     summary_dry, records_dry = run_organization(
-        AppConfig(input_dir=input_dir, output_dir=output_dry, dry_run=True)
+        AppConfig(input_dir=input_dir, output_dir=output_dry, dry_run=True, workers=4)
     )
-    assert summary_dry.total_lido == 11
-    assert summary_dry.organizados == 6
+    assert summary_dry.total_lido == 12
+    assert summary_dry.organizados == 7
     assert summary_dry.sem_data == 1
     assert summary_dry.duplicatas == 2
     assert summary_dry.corrompidos == 2
@@ -248,18 +270,19 @@ def test_end_to_end_dry_run_and_real_execution(tmp_path: Path, monkeypatch: pyte
     assert (output_dry / REPORT_FILENAME).exists()
     # Nenhum subdiretório de mídia deve ter sido criado no dry-run
     assert not (output_dry / "2019").exists()
+    assert not (output_dry / "2021").exists()
     assert not (output_dry / "2023").exists()
     assert not (output_dry / "2025").exists()
     assert not (output_dry / "Duplicatas").exists()
     assert not (output_dry / "Corrompidos").exists()
     assert not (output_dry / "Sem_Data").exists()
 
-    # --- Execução 2: REAL ---
+    # --- Execução 2: REAL (com 4 workers paralelos + exiftool persistente) ---
     summary_real, records_real = run_organization(
-        AppConfig(input_dir=input_dir, output_dir=output_real, dry_run=False)
+        AppConfig(input_dir=input_dir, output_dir=output_real, dry_run=False, workers=4)
     )
-    assert summary_real.total_lido == 11
-    assert summary_real.organizados == 6
+    assert summary_real.total_lido == 12
+    assert summary_real.organizados == 7
     assert summary_real.sem_data == 1
     assert summary_real.duplicatas == 2
     assert summary_real.corrompidos == 2
@@ -270,10 +293,11 @@ def test_end_to_end_dry_run_and_real_execution(tmp_path: Path, monkeypatch: pyte
     assert len(list((output_real / "2018").glob("2018-02-20_00-00-00_*.jpg"))) == 1
     assert len(list((output_real / "2015").glob("2015-00-00_natal_2015_familia_*.jpg"))) == 1
     assert len(list((output_real / "2020").glob("2020-11-05_16-45-00_*.mp4"))) == 1
+    assert len(list((output_real / "2021").glob("2021-01-10_00-00-00_*.jpg"))) == 1
     assert len(list((output_real / "2023").glob("2023-06-02_22-13-38_*.jpeg"))) == 1
     assert len(list((output_real / "2025").glob("2025-10-28_22-45-10_*.jpg"))) == 1
     assert len(list((output_real / "Sem_Data").glob("foto_aleatoria.jpg"))) == 1
-    assert len(list((output_real / "Duplicatas").glob("mesma_foto_dup*.jpg"))) == 2
+    assert len(list((output_real / "Duplicatas").glob("*_dup*.jpg"))) == 2
     assert len(list((output_real / "Corrompidos").iterdir())) == 2
 
     # Verifica que o metadado da foto de 2018 foi atualizado para 2018-02-20
@@ -306,10 +330,13 @@ def test_end_to_end_dry_run_and_real_execution(tmp_path: Path, monkeypatch: pyte
             "data_escolhida",
             "regra_aplicada",
             "sha256",
+            "duplicata_de",
+            "localizacao_duplicata",
             "observacao",
         ]
         rows = list(reader)
-        assert len(rows) == 11
+        assert len(rows) == 12
+        by_origin = {r["caminho_origem"]: r for r in rows}
         rules_by_origin = {Path(r["caminho_origem"]).name: r["regra_aplicada"] for r in rows}
         assert rules_by_origin["IMG-20210715-WA0001.jpg"] == DateRule.METADATA_MAIS_ANTIGO.value
         assert rules_by_origin["2018-02-20_praia.jpg"] == DateRule.NOME_ARQUIVO.value
@@ -318,3 +345,21 @@ def test_end_to_end_dry_run_and_real_execution(tmp_path: Path, monkeypatch: pyte
         assert rules_by_origin["WhatsApp Image 2023-06-02 at 22.13.38.jpeg"] == DateRule.APENAS_NOME.value
         assert rules_by_origin["5fe31d49-cbf7-4ee6-b03b-ef2bb2ea15d2.jpg"] == DateRule.APENAS_METADATA.value
         assert rules_by_origin["foto_aleatoria.jpg"] == DateRule.NENHUMA.value
+
+        # Verifica rastreabilidade de duplicatas no CSV
+        row_primary = by_origin[str(dup_src)]
+        assert row_primary["status"] == FileStatus.ORGANIZADO.value
+        assert row_primary["duplicata_de"] == ""
+        assert row_primary["localizacao_duplicata"] == "MESMA_E_DIFERENTE"
+        assert str(dup_same_dir) in row_primary["observacao"]
+        assert str(dup_other_dir) in row_primary["observacao"]
+
+        row_same = by_origin[str(dup_same_dir)]
+        assert row_same["status"] == FileStatus.DUPLICATA.value
+        assert row_same["duplicata_de"] == str(dup_src)
+        assert row_same["localizacao_duplicata"] == "MESMA_PASTA"
+
+        row_other = by_origin[str(dup_other_dir)]
+        assert row_other["status"] == FileStatus.DUPLICATA.value
+        assert row_other["duplicata_de"] == str(dup_src)
+        assert row_other["localizacao_duplicata"] == "PASTA_DIFERENTE"
