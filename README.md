@@ -27,7 +27,13 @@ Projeto em Python containerizado com **Docker** (otimizado para **Windows + Dock
      - Ambas válidas → usa a **data do nome do arquivo** (`NOME_ARQUIVO`), **exceto** se a **data dos metadados for mais antiga**, caso em que vence a dos metadados (`METADATA_MAIS_ANTIGO`).
      - Nenhuma válida → copia para `output/Sem_Data/` (`NENHUMA`).
 
-5. **Estrutura de saída e padronização:**
+5. **Planilha de regras por pasta (`regras_pastas.csv`):**
+   - Você pode editar `regras_pastas.csv` direto no **Excel** (sem precisar dar rebuild no Docker):
+     - **`ANO_NA_PASTA`** (ativo por padrão): quando o nome da pasta em `input/` contém um ano válido (ex.: `Sony/Dinarte 2012/...` ou `14.12.17 foto/...`) diferente do ano do arquivo/metadata, prioriza o ano da pasta (útil para câmeras com data errada).
+     - **`CONTER_TEXTO`**: regras específicas como `Orlando` → ano `2013`.
+   - Por padrão (`alterar_metadata=NAO`), os casos que caem na planilha são apenas copiados e renomeados para a pasta do ano destino **sem alterar o EXIF/metadata** do arquivo.
+
+6. **Estrutura de saída e padronização:**
    - Fotos e vídeos ficam juntos, organizados apenas por ano: `output/YYYY/`
    - Data completa (ou mês/dia): `YYYY-MM-DD_HH-MM-SS_<hash_6chars>.<ext>`
    - Apenas ano: `YYYY-00-00_<nome_sanitizado>_<hash_6chars>.<ext>`
@@ -115,7 +121,7 @@ Colunas geradas:
 | `data_nome_arquivo` | Data detectada no nome do arquivo |
 | `data_metadata` | Data detectada nos metadados (`exiftool`) |
 | `data_escolhida` | Data final aplicada após a regra de desempate |
-| `regra_aplicada` | `NOME_ARQUIVO`, `METADATA_MAIS_ANTIGO`, `APENAS_METADATA`, `APENAS_NOME` ou `NENHUMA` |
+| `regra_aplicada` | `NOME_ARQUIVO`, `METADATA_MAIS_ANTIGO`, `APENAS_METADATA`, `APENAS_NOME`, `ANO_PASTA`, `REGRA_PLANILHA` ou `NENHUMA` |
 | `sha256` | Hash SHA-256 do arquivo válido |
 | `duplicata_de` | Caminho em `/data/input` da 1ª ocorrência mantida (preenchido nas duplicatas) |
 | `localizacao_duplicata` | `MESMA_PASTA`, `PASTA_DIFERENTE` ou `MESMA_E_DIFERENTE` |

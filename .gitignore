@@ -2,6 +2,7 @@
 input/*
 !input/.gitkeep
 output/*
+output-old/*
 !output/.gitkeep
 
 # Configurações locais

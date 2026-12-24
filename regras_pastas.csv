@@ -1,0 +1,3 @@
+ativo,tipo_regra,padrao_pasta,ano_destino,alterar_metadata,observacao
+SIM,ANO_NA_PASTA,*,,NAO,Prioriza o ano detectado no nome da pasta quando diferente do ano do arquivo/metadata (sem alterar EXIF)
+NAO,CONTER_TEXTO,Orlando,2013,NAO,Exemplo: troque ativo para SIM para enviar fotos de pastas com 'Orlando' para 2013 sem alterar EXIF

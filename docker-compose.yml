@@ -9,6 +9,7 @@ services:
       - OUTPUT_DIR=/data/output
       - DRY_RUN=${DRY_RUN:-true}
       - WORKERS=${WORKERS:-4}
+      - RULES_FILE=/app/regras_pastas.csv
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - TZ=${TZ:-America/Sao_Paulo}
     volumes:
@@ -16,5 +17,7 @@ services:
       - ${HOST_INPUT_DIR:-./input}:/data/input:ro
       # Destino onde os arquivos organizados e o relatório CSV serão gravados
       - ${HOST_OUTPUT_DIR:-./output}:/data/output
+      # Planilha de regras por pasta (editável no Excel sem precisar dar rebuild)
+      - ${HOST_RULES_FILE:-./regras_pastas.csv}:/app/regras_pastas.csv:ro
     stdin_open: true
     tty: true

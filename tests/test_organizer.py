@@ -17,6 +17,7 @@ from src.date_extractor import (
     extract_date_from_metadata,
     extract_oldest_filesystem_date,
 )
+from src.folder_rules import extract_date_from_folder_name, load_folder_rules
 from src.models import DatePrecision, DateRule, ExtractedDate, FileStatus, ReportRecord
 from src.naming import build_organized_filename, sanitize_filename
 from src.organizer import run_organization
@@ -363,3 +364,82 @@ def test_end_to_end_dry_run_and_real_execution(tmp_path: Path, monkeypatch: pyte
         assert row_other["status"] == FileStatus.DUPLICATA.value
         assert row_other["duplicata_de"] == str(dup_src)
         assert row_other["localizacao_duplicata"] == "PASTA_DIFERENTE"
+
+
+@pytest.mark.parametrize(
+    "folder_name, expected_dt, expected_precision",
+    [
+        ("14.12.17 foto", datetime(2017, 12, 14, 0, 0, 0), DatePrecision.DATE_ONLY),
+        ("Dinarte 2012", datetime(2012, 1, 1, 0, 0, 0), DatePrecision.YEAR_ONLY),
+        ("Viagem_2019-07-04", datetime(2019, 7, 4, 0, 0, 0), DatePrecision.DATE_ONLY),
+        ("05-08-2016 praia", datetime(2016, 8, 5, 0, 0, 0), DatePrecision.DATE_ONLY),
+    ],
+)
+def test_extract_date_from_folder_name(folder_name, expected_dt, expected_precision):
+    res = extract_date_from_folder_name(folder_name, now=FIXED_NOW)
+    assert res is not None
+    assert res.dt == expected_dt
+    assert res.precision == expected_precision
+
+
+@pytest.mark.skipif(
+    shutil.which("exiftool") is None or shutil.which("ffmpeg") is None,
+    reason="exiftool e ffmpeg necessários para teste end-to-end",
+)
+def test_folder_rules_end_to_end_preserves_metadata(tmp_path: Path):
+    input_dir = tmp_path / "input"
+    output_dir = tmp_path / "output"
+    rules_csv = tmp_path / "regras_pastas.csv"
+    rules_csv.write_text(
+        "ativo;tipo_regra;padrao_pasta;ano_destino;alterar_metadata;observacao\n"
+        "SIM;ANO_NA_PASTA;*;;NAO;Priorizar ano da pasta\n"
+        "SIM;CONTER_TEXTO;Orlando;2013;NAO;Viagem Disney\n",
+        encoding="utf-8-sig",
+    )
+
+    # 1. Pasta tem 2012, arquivo e EXIF têm 2014 -> vai para 2012 SEM alterar EXIF
+    dinarte_file = input_dir / "Sony" / "Dinarte 2012" / "IMG-20141218-WA0003.jpg"
+    _create_jpg(dinarte_file, color=(10, 20, 30), exif_dt="2014:12:18 10:00:00")
+
+    # 2. Pasta tem 14.12.17 (2017) e arquivo tem 2017-07-27 -> mesmo ano, mantém data do arquivo
+    foto_2017 = input_dir / "14.12.17 foto" / "IMG-20170727-WA0015.jpg"
+    _create_jpg(foto_2017, color=(40, 50, 60))
+
+    # 3. Pasta contém "Orlando" -> regra específica da planilha envia para 2013 SEM alterar EXIF
+    orlando_file = input_dir / "Férias Orlando" / "IMG_20190501_120000.jpg"
+    _create_jpg(orlando_file, color=(70, 80, 90), exif_dt="2019:05:01 12:00:00")
+
+    summary, _ = run_organization(
+        AppConfig(
+            input_dir=input_dir,
+            output_dir=output_dir,
+            dry_run=False,
+            workers=2,
+            rules_file=rules_csv,
+        )
+    )
+    assert summary.total_lido == 3
+    assert summary.organizados == 3
+    assert summary.erros == 0
+
+    # Verifica destinos
+    dest_2012 = next((output_dir / "2012").glob("2012-00-00_img_20141218_wa0003_*.jpg"))
+    dest_2017 = next((output_dir / "2017").glob("2017-07-27_00-00-00_*.jpg"))
+    dest_2013 = next((output_dir / "2013").glob("2013-00-00_img_20190501_120000_*.jpg"))
+    assert dest_2017.exists()
+
+    # Verifica que EXIF NÃO foi alterado nos casos da planilha/pasta
+    meta_2012 = extract_date_from_metadata(dest_2012)
+    assert meta_2012 is not None
+    assert meta_2012.dt == datetime(2014, 12, 18, 10, 0, 0)
+
+    meta_2013 = extract_date_from_metadata(dest_2013)
+    assert meta_2013 is not None
+    assert meta_2013.dt == datetime(2019, 5, 1, 12, 0, 0)
+
+    # Verifica regras registradas no CSV
+    with (output_dir / REPORT_FILENAME).open("r", encoding="utf-8-sig", newline="") as handle:
+        by_origin = {r["caminho_origem"]: r for r in csv.DictReader(handle)}
+        assert by_origin[str(dinarte_file)]["regra_aplicada"] == DateRule.ANO_PASTA.value
+        assert by_origin[str(foto_2017)]["regra_aplicada"] == DateRule.APENAS_NOME.value
+        assert by_origin[str(orlando_file)]["regra_aplicada"] == DateRule.REGRA_PLANILHA.value

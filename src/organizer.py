@@ -26,6 +26,7 @@ from src.date_extractor import (
     extract_metadata_dates_batch,
     extract_oldest_filesystem_date,
 )
+from src.folder_rules import evaluate_folder_rules, load_folder_rules
 from src.hasher import compute_sha256
 from src.metadata_writer import ExifToolSession, apply_metadata_and_mtime
 from src.models import (
@@ -123,6 +124,7 @@ def run_organization(config: AppConfig) -> tuple[ExecutionSummary, list[ReportRe
     config.output_dir.mkdir(parents=True, exist_ok=True)
     report_path = config.output_dir / REPORT_FILENAME
     workers = max(1, config.workers)
+    folder_rules = load_folder_rules(config.rules_file)
 
     mode_label = "SIMULAÇÃO (DRY-RUN)" if config.dry_run else "EXECUÇÃO REAL"
     logger.info("Iniciando organização em modo %s (workers=%d)", mode_label, workers)
@@ -316,6 +318,26 @@ def run_organization(config: AppConfig) -> tuple[ExecutionSummary, list[ReportRe
                         and metadata_date.source_detail == "filesystem:oldest"
                     )
 
+                    # Avalia planilha de regras específicas e ano no nome da pasta
+                    folder_match = evaluate_folder_rules(
+                        item.path,
+                        config.input_dir,
+                        chosen_date,
+                        folder_rules,
+                    )
+                    should_write_metadata = True
+                    folder_rule_notes: list[str] = []
+                    if folder_match is not None:
+                        chosen_date = folder_match.extracted_date
+                        rule = folder_match.date_rule
+                        should_write_metadata = folder_match.alterar_metadata
+                        used_fs_date = False
+                        folder_rule_notes.append(folder_match.description)
+                        if not should_write_metadata:
+                            folder_rule_notes.append(
+                                "Metadata preservado (não alterado pela regra da planilha)"
+                            )
+
                     fn_str = filename_date.format_for_report() if filename_date else ""
                     meta_str = metadata_date.format_for_report() if metadata_date else ""
 
@@ -370,13 +392,15 @@ def run_organization(config: AppConfig) -> tuple[ExecutionSummary, list[ReportRe
                         obs_parts = []
                         if primary_dup_note:
                             obs_parts.append(primary_dup_note)
+                        if folder_rule_notes:
+                            obs_parts.extend(folder_rule_notes)
                         if used_fs_date:
                             obs_parts.append(
                                 "Data obtida do sistema de arquivos (mais antiga entre criado/modificado/acessado)"
                             )
                         if config.dry_run:
                             obs_parts.append("[DRY-RUN] Arquivo não copiado (simulação)")
-                        else:
+                        elif should_write_metadata:
                             meta_warning = apply_metadata_and_mtime(
                                 dest_path,
                                 item.media_type,

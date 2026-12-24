@@ -40,6 +40,7 @@ DIR_CORROMPIDOS: str = "Corrompidos"
 DIR_DUPLICATAS: str = "Duplicatas"
 DIR_SEM_DATA: str = "Sem_Data"
 REPORT_FILENAME: str = "relatorio_execucao.csv"
+DEFAULT_RULES_FILENAME: str = "/app/regras_pastas.csv"
 
 
 @dataclass(frozen=True)
@@ -51,3 +52,4 @@ class AppConfig:
     dry_run: bool = True
     log_level: str = "INFO"
     workers: int = DEFAULT_WORKERS
+    rules_file: Path | None = None

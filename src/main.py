@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from src.config import AppConfig, DEFAULT_WORKERS
+from src.config import AppConfig, DEFAULT_RULES_FILENAME, DEFAULT_WORKERS
 from src.organizer import run_organization
 
 
@@ -21,6 +21,7 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
     env_output = os.getenv("OUTPUT_DIR", "/data/output")
     env_dry_run = _parse_bool_env(os.getenv("DRY_RUN"), default=True)
     env_log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+    env_rules_file = os.getenv("RULES_FILE", DEFAULT_RULES_FILENAME)
     try:
         env_workers = max(1, int(os.getenv("WORKERS", str(DEFAULT_WORKERS))))
     except ValueError:
@@ -77,6 +78,13 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
         default=env_workers,
         help=f"Número de threads paralelas na Fase 1 (padrão: {env_workers})",
     )
+    parser.add_argument(
+        "--rules-file",
+        dest="rules_file",
+        type=Path,
+        default=Path(env_rules_file) if env_rules_file else None,
+        help=f"Caminho da planilha CSV de regras por pasta (padrão: {env_rules_file})",
+    )
 
     args = parser.parse_args(argv)
     return AppConfig(
@@ -85,6 +93,7 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
         dry_run=args.dry_run,
         log_level=args.log_level,
         workers=max(1, args.workers),
+        rules_file=args.rules_file,
     )
 
 
